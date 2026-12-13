@@ -177,7 +177,10 @@ pub fn translate(key: &'static str) -> &'static str {
 /// Unlike [`translate`], this accepts any `&str` and allocates the result
 /// (including the key itself as the fallback), so it is suitable for keys
 /// assembled at runtime. Prefer [`translate`] for compile-time keys.
-#[allow(dead_code, reason = "public API for dynamic keys; callers to be migrated")]
+#[allow(
+    dead_code,
+    reason = "public API for dynamic keys; callers to be migrated"
+)]
 pub fn translate_dyn(key: &str) -> String {
     linguist(current_language()).get(key).to_string()
 }
