@@ -967,3 +967,33 @@ ru = "Распечатать файл навыка агента и выйти"
 [translations."opt.version"]
 en = "Print version and exit"
 ru = "Распечатать версию и выйти"
+
+[translations."lt.placeholder.one"]
+en = "lt.placeholder.one"
+ru = "lt.placeholder.one"
+lt = "vienas"
+
+[translations."lt.placeholder.two"]
+en = "lt.placeholder.two"
+ru = "lt.placeholder.two"
+lt = "du"
+
+[translations."lt.placeholder.three"]
+en = "lt.placeholder.three"
+ru = "lt.placeholder.three"
+lt = "trys"
+
+[translations."lv.placeholder.one"]
+en = "lv.placeholder.one"
+ru = "lv.placeholder.one"
+lv = "viens"
+
+[translations."lv.placeholder.two"]
+en = "lv.placeholder.two"
+ru = "lv.placeholder.two"
+lv = "divi"
+
+[translations."lv.placeholder.three"]
+en = "lv.placeholder.three"
+ru = "lv.placeholder.three"
+lv = "trīs"

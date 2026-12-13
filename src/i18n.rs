@@ -11,6 +11,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
 /// Supported languages.
@@ -29,18 +30,24 @@ pub enum Language {
     Polish,
     #[serde(rename = "be")]
     Belarusian,
+    #[serde(rename = "lt")]
+    Lithuanian,
+    #[serde(rename = "lv")]
+    Latvian,
 }
 
 impl Language {
     /// Every supported language, in display order (used by tests that guard
     /// translation coverage of each language).
     #[cfg(test)]
-    pub const ALL: [Language; 5] = [
+    pub const ALL: [Language; 7] = [
         Language::English,
         Language::Russian,
         Language::Ukrainian,
         Language::Polish,
         Language::Belarusian,
+        Language::Lithuanian,
+        Language::Latvian,
     ];
 
     /// Position of this language in the per-language tables.
@@ -51,6 +58,8 @@ impl Language {
             Language::Ukrainian => 2,
             Language::Polish => 3,
             Language::Belarusian => 4,
+            Language::Lithuanian => 5,
+            Language::Latvian => 6,
         }
     }
 
@@ -62,6 +71,8 @@ impl Language {
             Language::Ukrainian => "uk",
             Language::Polish => "pl",
             Language::Belarusian => "be",
+            Language::Lithuanian => "lt",
+            Language::Latvian => "lv",
         }
     }
 
@@ -74,6 +85,8 @@ impl Language {
             "uk" => Some(Language::Ukrainian),
             "pl" => Some(Language::Polish),
             "be" => Some(Language::Belarusian),
+            "lt" => Some(Language::Lithuanian),
+            "lv" => Some(Language::Latvian),
             _ => None,
         }
     }
@@ -88,18 +101,41 @@ impl Language {
     }
 }
 
-// Active language, initialised from the environment at startup.
+// Default language for threads that have not explicitly set one. Updated by
+// `set_language` so newly spawned background threads inherit the configured
+// language instead of always falling back to English.
+static DEFAULT_LANGUAGE: AtomicU8 = AtomicU8::new(0);
+
 thread_local! {
-    static CURRENT_LANGUAGE: Cell<Language> = const { Cell::new(Language::English) };
+    // Per-thread override; `None` means "inherit the default".
+    static CURRENT_LANGUAGE: Cell<Option<Language>> = const { Cell::new(None) };
 }
-/// Set the active language explicitly.
+
+fn language_from_index(index: u8) -> Language {
+    match index {
+        0 => Language::English,
+        1 => Language::Russian,
+        2 => Language::Ukrainian,
+        3 => Language::Polish,
+        4 => Language::Belarusian,
+        5 => Language::Lithuanian,
+        6 => Language::Latvian,
+        _ => Language::English,
+    }
+}
+
+/// Set the active language explicitly (for this thread and as the default
+/// for future threads).
 pub fn set_language(language: Language) {
-    CURRENT_LANGUAGE.with(|cell| cell.set(language));
+    DEFAULT_LANGUAGE.store(language.index() as u8, Ordering::Relaxed);
+    CURRENT_LANGUAGE.with(|cell| cell.set(Some(language)));
 }
 
 /// Return the active language.
 pub fn current_language() -> Language {
-    CURRENT_LANGUAGE.with(|cell| cell.get())
+    CURRENT_LANGUAGE
+        .with(|cell| cell.get())
+        .unwrap_or_else(|| language_from_index(DEFAULT_LANGUAGE.load(Ordering::Relaxed)))
 }
 
 /// Set the active language, preferring the environment over the persisted
@@ -114,12 +150,14 @@ pub fn apply_language(configured: Language) {
 
 // One linguist per language, built on first use; afterwards lookup is a plain
 // atomic load with no lock. The order must match [`Language::index`].
-static LINGUISTS: [LazyLock<Linguist>; 5] = [
+static LINGUISTS: [LazyLock<Linguist>; 7] = [
     LazyLock::new(|| LanguageFactory::create(Language::English)),
     LazyLock::new(|| LanguageFactory::create(Language::Russian)),
     LazyLock::new(|| LanguageFactory::create(Language::Ukrainian)),
     LazyLock::new(|| LanguageFactory::create(Language::Polish)),
     LazyLock::new(|| LanguageFactory::create(Language::Belarusian)),
+    LazyLock::new(|| LanguageFactory::create(Language::Lithuanian)),
+    LazyLock::new(|| LanguageFactory::create(Language::Latvian)),
 ];
 
 fn linguist(language: Language) -> &'static Linguist {
@@ -132,6 +170,16 @@ fn linguist(language: Language) -> &'static Linguist {
 /// the key itself (see [`MergedSource`]).
 pub fn translate(key: &'static str) -> &'static str {
     linguist(current_language()).get(key)
+}
+
+/// Translate a dynamically built key in the active language.
+///
+/// Unlike [`translate`], this accepts any `&str` and allocates the result
+/// (including the key itself as the fallback), so it is suitable for keys
+/// assembled at runtime. Prefer [`translate`] for compile-time keys.
+#[allow(dead_code, reason = "public API for dynamic keys; callers to be migrated")]
+pub fn translate_dyn(key: &str) -> String {
+    linguist(current_language()).get(key).to_string()
 }
 
 /// CLDR cardinal plural category of `count` (one, few, many, other).
@@ -173,6 +221,24 @@ impl Language {
                     PluralCategory::One
                 } else if (2..=4).contains(&last_digit) && !(12..=14).contains(&last_two) {
                     PluralCategory::Few
+                } else {
+                    PluralCategory::Many
+                }
+            }
+            // Lithuanian: 1 -> one; 2-9 -> few; otherwise many.
+            Language::Lithuanian => {
+                if count == 1 {
+                    PluralCategory::One
+                } else if (2..=9).contains(&last_digit) && !(11..=19).contains(&last_two) {
+                    PluralCategory::Few
+                } else {
+                    PluralCategory::Many
+                }
+            }
+            // Latvian: 1 -> one; otherwise other (mapped to many for our categories).
+            Language::Latvian => {
+                if count == 1 {
+                    PluralCategory::One
                 } else {
                     PluralCategory::Many
                 }
@@ -338,10 +404,10 @@ impl LinguistBuilder {
         let embedded = EmbeddedSource {
             language: self.language,
         };
-        let file = self
+        let file_path = self
             .file_path
-            .as_ref()
-            .and_then(|path| FileSource::load(path));
+            .unwrap_or_else(|| LanguageFactory::default_override_path(self.language));
+        let file = FileSource::load(&file_path);
         let merged = MergedSource {
             embedded,
             english: EmbeddedSource {
@@ -603,6 +669,8 @@ mod tests {
             (Language::Ukrainian, 3),
             (Language::Polish, 3),
             (Language::Belarusian, 3),
+            (Language::Lithuanian, 3),
+            (Language::Latvian, 3),
         ];
         for language in Language::ALL {
             let keys = key_set(language);
